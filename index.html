@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sling Schedule Fetcher</title>
+    <!-- Include ical.js from CDN for parsing the .ics schedule file -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/ical.js/1.5.0/ical.min.js"></script>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            max-width: 800px;
+            margin: 40px auto;
+            padding: 0 20px;
+            background-color: #f9f9f9;
+            color: #333;
+        }
+        .container {
+            background: #fff;
+            padding: 30px;
+            border-radius: 8px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.05);
+        }
+        h1 {
+            margin-top: 0;
+            color: #111;
+        }
+        .form-group {
+            margin-bottom: 20px;
+        }
+        label {
+            display: block;
+            margin-bottom: 8px;
+            font-weight: 600;
+        }
+        input[type="text"] {
+            width: 100%;
+            padding: 12px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            box-sizing: border-box;
+            font-size: 14px;
+        }
+        button {
+            background-color: #0066cc;
+            color: white;
+            padding: 12px 20px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: 600;
+        }
+        button:hover {
+            background-color: #0052a3;
+        }
+        #status {
+            margin-top: 15px;
+            font-weight: bold;
+        }
+        .error { color: #cc0000; }
+        .success { color: #008800; }
+        
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 30px;
+            display: none;
+        }
+        th, td {
+            padding: 12px;
+            text-align: left;
+            border-bottom: 1px solid #ddd;
+        }
+        th {
+            background-color: #f2f2f2;
+            font-weight: 600;
+        }
+        tr:hover {
+            background-color: #f5f5f5;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>Sling Live Schedule Fetcher</h1>
+    <p>Paste your shared/exported Sling calendar link below to fetch your upcoming shifts.</p>
+    
+    <div class="form-group">
+        <label for="slingUrl">Sling Schedule Link (iCal/.ics URL):</label>
+        <input type="text" id="slingUrl" placeholder="https://login.getsling.com/ics/exchange/... / calendar.ics">
+    </div>
+    
+    <button onclick="fetchSchedule()">Fetch Schedule</button>
+    
+    <div id="status"></div>
+    
+    <table id="scheduleTable">
+        <thead>
+            <tr>
+                <th>Date</th>
+                <th>Shift / Summary</th>
+                <th>Time</th>
+                <th>Description / Notes</th>
+            </tr>
+        </thead>
+        <tbody id="scheduleBody">
+            <!-- Shifts will be injected here -->
+        </tbody>
+    </table>
+</div>
+
+<script>
+    // Automatically load a saved URL from localStorage if it exists
+    document.addEventListener("DOMContentLoaded", () => {
+        const savedUrl = localStorage.getItem("sling_ical_url");
+        if (savedUrl) {
+            document.getElementById("slingUrl").value = savedUrl;
+        }
+    });
+
+    async function fetchSchedule() {
+        const urlInput = document.getElementById("slingUrl").value.trim();
+        const statusDiv = document.getElementById("status");
+        const table = document.getElementById("scheduleTable");
+        const tbody = document.getElementById("scheduleBody");
+        
+        if (!urlInput) {
+            statusDiv.className = "error";
+            statusDiv.innerText = "Please enter a valid Sling URL.";
+            return;
+        }
+
+        // Save URL locally so the user doesn't have to paste it every time
+        localStorage.setItem("sling_ical_url", urlInput);
+        
+        statusDiv.className = "";
+        statusDiv.innerText = "Fetching schedule via proxy...";
+        table.style.display = "none";
+        tbody.innerHTML = "";
+
+        // Construct the proxy URL using corsproxy.io
+        const proxyUrl = `https://corsproxy.io/?url=${encodeURIComponent(urlInput)}`;
+
+        try {
+            const response = await fetch(proxyUrl);
+            if (!response.ok) {
+                throw new Error(`HTTP error! status: ${response.status}`);
+            }
+            
+            const icsText = await response.text();
+            
+            // Parse iCalendar text using ical.js
+            const jcalData = ICAL.parse(icsText);
+            const comp = new ICAL.Component(jcalData);
+            const vevents = comp.getAllSubcomponents("vevent");
+
+            if (vevents.length === 0) {
+                statusDiv.className = "error";
+                statusDiv.innerText = "No shifts found in this calendar file.";
+                return;
+            }
+
+            // Map and sort shifts chronologically by start date
+            const shifts = vevents.map(vevent => {
+                const event = new ICAL.Event(vevent);
+                return {
+                    summary: event.summary,
+                    start: event.startDate.toJSDate(),
+                    end: event.endDate.toJSDate(),
+                    description: event.description || ""
+                };
+            }).sort((a, b) => a.start - b.start);
+
+            // Populate table rows
+            shifts.forEach(shift => {
+                const row = document.createElement("tr");
+                
+                // Format Date
+                const dateOptions = { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' };
+                const dateStr = shift.start.toLocaleDateString(undefined, dateOptions);
+                
+                // Format Time Range
+                const timeOptions = { hour: '2-digit', minute: '2-digit' };
+                const timeStr = `${shift.start.toLocaleTimeString(undefined, timeOptions)} - ${shift.end.toLocaleTimeString(undefined, timeOptions)}`;
+
+                row.innerHTML = `
+                    <td><strong>${dateStr}</strong></td>
+                    <td>${escapeHtml(shift.summary)}</td>
+                    <td>${timeStr}</td>
+                    <td>${escapeHtml(shift.description)}</td>
+                `;
+                tbody.appendChild(row);
+            });
+
+            statusDiv.className = "success";
+            statusDiv.innerText = `Successfully loaded ${shifts.length} upcoming shifts!`;
+            table.style.display = "table";
+
+        } catch (error) {
+            console.error("Error fetching or parsing schedule:", error);
+            statusDiv.className = "error";
+            statusDiv.innerText = `Failed to get schedule. Make sure the link is correct and public. Error: ${error.message}`;
+        }
+    }
+
+    // Helper to prevent XSS when injecting calendar strings into HTML
+    function escapeHtml(str) {
+        return str.replace(/&/g, "&amp;")
+                  .replace(/</g, "&lt;")
+                  .replace(/>/g, "&gt;")
+                  .replace(/"/g, "&quot;")
+                  .replace(/'/g, "&#039;");
+    }
+</script>
+
+</body>
+</html>
